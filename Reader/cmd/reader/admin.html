@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CQRS Admin — Monitoring</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        fontFamily: { mono: ['ui-monospace','SFMono-Regular','Menlo','monospace'] }
+      }
+    }
+  }
+</script>
+<style>
+  :root { color-scheme: dark; }
+  html.light { color-scheme: light; }
+  .dot { width: 10px; height: 10px; border-radius: 9999px; display:inline-block; }
+  .dot-ok   { background:#22c55e; box-shadow:0 0 8px #22c55e88; }
+  .dot-bad  { background:#ef4444; box-shadow:0 0 8px #ef444488; }
+  .dot-idle { background:#9ca3af; }
+</style>
+</head>
+<body class="min-h-screen bg-neutral-100 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100 font-sans">
+
+  <!-- Header -->
+  <header class="border-b border-neutral-300 dark:border-neutral-800 bg-white/70 dark:bg-neutral-900/70 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div>
+        <h1 class="text-lg font-semibold tracking-tight">CQRS Admin</h1>
+        <p class="text-xs text-neutral-500 dark:text-neutral-400">1C Stock Ingestion — monitoring panel</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <span id="lastUpdate" class="text-xs text-neutral-500 dark:text-neutral-400"></span>
+        <button id="themeBtn"
+          class="px-3 py-1.5 text-xs rounded-md border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition">
+          Тема
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 grid gap-6">
+
+    <!-- 1. Infrastructure status -->
+    <section class="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">Инфраструктура</h2>
+        <span id="healthState" class="text-xs font-mono text-neutral-500">—</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="flex items-center gap-3 p-3 rounded-lg bg-neutral-50 dark:bg-neutral-800/60">
+          <span id="dotBroker" class="dot dot-idle"></span>
+          <div>
+            <div class="text-sm font-medium">RabbitMQ</div>
+            <div id="brokerDetail" class="text-xs text-neutral-500 dark:text-neutral-400">—</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 p-3 rounded-lg bg-neutral-50 dark:bg-neutral-800/60">
+          <span id="dotPg" class="dot dot-idle"></span>
+          <div>
+            <div class="text-sm font-medium">PostgreSQL</div>
+            <div id="pgDetail" class="text-xs text-neutral-500 dark:text-neutral-400">—</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 p-3 rounded-lg bg-neutral-50 dark:bg-neutral-800/60">
+          <span id="dotCh" class="dot dot-idle"></span>
+          <div>
+            <div class="text-sm font-medium">ClickHouse</div>
+            <div id="chDetail" class="text-xs text-neutral-500 dark:text-neutral-400">—</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Load test -->
+    <section class="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-5">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-4">Нагрузочный тест</h2>
+      <div class="flex flex-wrap items-center gap-3">
+        <button id="loadBtn"
+          class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed">
+          Отправить 100 движений по складу
+        </button>
+        <span id="loadStatus" class="text-xs text-neutral-500 dark:text-neutral-400"></span>
+      </div>
+    </section>
+
+
+    <!-- 4. Recent rows -->
+    <section class="bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">Последние записи (stock_tables)</h2>
+        <button id="refreshBtn" class="text-xs px-2 py-1 rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition">
+          Обновить
+        </button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left text-xs uppercase tracking-wider text-neutral-500 dark:text-neutral-400 border-b border-neutral-200 dark:border-neutral-800">
+              <th class="py-2 pr-3">Product ID</th>
+              <th class="py-2 pr-3">Warehouse</th>
+              <th class="py-2 pr-3 text-right">Current stock</th>
+              <th class="py-2 pr-3">Updated at</th>
+            </tr>
+          </thead>
+          <tbody id="recentBody" class="font-mono text-xs">
+            <tr><td colspan="4" class="py-4 text-center text-neutral-500">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+<script>
+// Жестко задаем API
+const API = 'http://localhost:9090';
+const el = id => document.getElementById(id);
+
+// ---------- Theme ----------
+const themeKey = 'cqrs-admin-theme';
+const saved = localStorage.getItem(themeKey) || 'dark';
+document.documentElement.classList.toggle('dark', saved === 'dark');
+document.documentElement.classList.toggle('light', saved === 'light');
+
+el('themeBtn').addEventListener('click', () => {
+  const isDark = document.documentElement.classList.contains('dark');
+  const next = isDark ? 'light' : 'dark';
+  document.documentElement.classList.toggle('dark', next === 'dark');
+  document.documentElement.classList.toggle('light', next === 'light');
+  localStorage.setItem(themeKey, next);
+});
+
+// ---------- Helpers ----------
+const fmtTime = iso => {
+  try { return new Date(iso).toLocaleString('ru-RU'); } catch { return iso; }
+};
+
+// ИСПРАВЛЕННЫЙ setDot
+const setDot = (dotId, ok, detailId, detailText) => {
+  const dot = el(dotId);
+  const detail = el(detailId);
+  
+  if (dot) {
+    dot.classList.remove('dot-ok', 'dot-bad', 'dot-idle');
+    dot.classList.add(ok ? 'dot-ok' : 'dot-bad');
+  }
+  if (detail) {
+    detail.textContent = detailText || (ok ? 'online' : 'offline');
+  }
+};
+
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+}[c]));
+
+// ---------- Health ----------
+async function loadHealth() {
+  try {
+    const r = await fetch(`${API}/api/health`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    
+    const map = Object.fromEntries(data.targets.map(t => [t.name, t]));
+    
+    // Передаем аргументы в ПРАВИЛЬНОМ порядке: id точки, статус, id текста, текст
+    setDot('dotBroker', map.broker?.ok,     'brokerDetail', map.broker?.ok ? 'online' : (map.broker?.detail || 'offline'));
+    setDot('dotPg',     map.postgres?.ok,   'pgDetail',     map.postgres?.ok ? 'online' : (map.postgres?.detail || 'offline'));
+    setDot('dotCh',     map.clickhouse?.ok, 'chDetail',     map.clickhouse?.ok ? 'online' : (map.clickhouse?.detail || 'offline'));
+    
+
+    el('healthState').textContent = 'ok';
+    el('lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
+  } catch (e) {
+    el('healthState').textContent = 'unreachable';
+    ['dotBroker', 'dotPg', 'dotCh'].forEach(id => {
+      const d = el(id); 
+      if (d) {
+        d.classList.remove('dot-ok', 'dot-idle'); 
+        d.classList.add('dot-bad');
+      }
+    });
+    console.error("Health error:", e);
+  }
+}
+
+// ---------- Load test ----------
+async function runLoadTest() {
+  const btn = el('loadBtn');
+  btn.disabled = true;
+  el('loadStatus').textContent = 'Отправка…';
+  try {
+    const r = await fetch(`${API}/api/load-test`, { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || data || `HTTP ${r.status}`);
+    
+    el('loadStatus').textContent = `Опубликовано: ${data.records} записей в ${data.queue}`;
+    
+    setTimeout(loadHealth, 500);
+    setTimeout(loadRecent, 1500);
+  } catch (e) {
+    el('loadStatus').textContent = 'Ошибка: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- Recent ----------
+async function loadRecent() {
+  const body = el('recentBody');
+  try {
+    const r = await fetch(`${API}/api/recent`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    
+    if (!data.rows || data.rows.length === 0) {
+      body.innerHTML = `<tr><td colspan="4" class="py-4 text-center text-neutral-500">Нет данных</td></tr>`;
+      return;
+    }
+    
+    body.innerHTML = data.rows.map(x => `
+      <tr class="border-b border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800/50">
+        <td class="py-2 pr-3 truncate max-w-[180px]">${escapeHtml(x.product_id)}</td>
+        <td class="py-2 pr-3 truncate max-w-[140px]">${escapeHtml(x.warehouse_id)}</td>
+        <td class="py-2 pr-3 text-right tabular-nums">${Number(x.current_stock).toFixed(2)}</td>
+        <td class="py-2 pr-3 text-neutral-500 dark:text-neutral-400">${fmtTime(x.updated_at)}</td>
+      </tr>`).join('');
+  } catch (e) {
+    body.innerHTML = `<tr><td colspan="4" class="py-4 text-center text-red-500">Ошибка загрузки: ${escapeHtml(e.message)}</td></tr>`;
+  }
+}
+
+// ---------- Init ----------
+el('loadBtn').addEventListener('click', runLoadTest);
+el('refreshBtn').addEventListener('click', loadRecent);
+
+loadHealth();
+loadRecent();
+setInterval(loadHealth, 3000);
+setInterval(loadRecent, 8000);
+</script>
+</body>
+</html>
