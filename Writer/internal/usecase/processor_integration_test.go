@@ -6,6 +6,7 @@ import (
 	"broker/internal/infrastructure/postgres"
 	"broker/internal/usecase"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,8 +15,8 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/bytedance/sonic"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Интеграционный брокер с поддержкой точной синхронизации завершения
@@ -25,18 +26,23 @@ type realtimeIntegrationBroker struct {
 }
 
 func (b *realtimeIntegrationBroker) StartConsuming(ctx context.Context, batchSize int) (<-chan domain.Message, error) {
-	ch := make(chan domain.Message, len(b.messages))
+ch := make(chan domain.Message, len(b.messages))
 	go func() {
 		defer close(ch)
 		for _, msg := range b.messages {
-			ch <- msg
+			select {
+			case <-ctx.Done():
+				return
+			case ch <- msg:
+			}
 		}
+		<-ctx.Done()
 	}()
 	return ch, nil
 }
 
 func (b *realtimeIntegrationBroker) AcknowledgeBatch(ctx context.Context, deliveryTags []uint64) error {
-	b.wg.Done() // Сигнализируем об успешной обработке целого батча
+	b.wg.Done()
 	return nil
 }
 
@@ -141,21 +147,25 @@ func Test_Usecase_RealDatabase_Throughput(t *testing.T) {
 
 	processor := usecase.NewBatchProcessor(integrationBroker, realClickHouseRepo, realPostgresRepo, batchSize, 200*time.Millisecond)
 
-	t.Log(">>> Стартуем боевую запись на диск...")
+	t.Log(">>> Старт записи на диск...")
 
 	runCtx, runCancel := context.WithCancel(ctx)
 
 	startTime := time.Now()
-	
+
+	errCh := make(chan error, 1)
 	go func() {
-		_ = processor.Execute(runCtx)
+		errCh <- processor.Execute(runCtx)
 	}()
 
 	wg.Wait()
 	executionTime := time.Since(startTime)
-	
+
 	runCancel()
-	time.Sleep(100 * time.Millisecond)
+	if err := <-errCh; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Execute завершился с неожиданной ошибкой: %v", err)
+	}
+
 
 
 	var pgRows int
@@ -165,13 +175,12 @@ func Test_Usecase_RealDatabase_Throughput(t *testing.T) {
 	_ = chConn.QueryRow(context.Background(), "SELECT count() FROM stocks").Scan(&chRows)
 
 	fmt.Println("\n========================================================")
-	fmt.Printf("РЕЗУЛЬТАТЫ БОЕВОГО ИНТЕГРАЦИОННОГО ТЕСТА:\n")
 	fmt.Printf("Чистое время физической записи: %v\n", executionTime)
 	fmt.Printf("Успешно обработано и записано: %d записей\n", totalRecords)
 	fmt.Printf("Строк в PostgreSQL: %d\n", pgRows)
 	fmt.Printf("Строк в ClickHouse: %d\n", chRows)
 	
 	recordsPerSecond := float64(totalRecords) / executionTime.Seconds()
-	fmt.Printf("РЕАЛЬНАЯ СКОРОСТЬ СИСТЕМЫ: %.2f записей/сек\n", recordsPerSecond)
+	fmt.Printf("СКОРОСТЬ СИСТЕМЫ: %.2f записей/сек\n", recordsPerSecond)
 	fmt.Println("========================================================")
 }

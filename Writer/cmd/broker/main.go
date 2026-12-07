@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -34,7 +35,7 @@ func main() {
 
 	slog.Info("Starting Ingestion Worker Service Node...")
 	
-	// Initialize core application configuration layers using cleanenv.
+
 	cfg, err := domain.LoadConfig()
 	if err != nil {
 		slog.Error("Process boot failure: environment configuration configuration parsing crashed", "err", err)
@@ -55,6 +56,11 @@ func main() {
 		return
 	}
 	defer chConn.Close()
+
+	if err := runMigrations(ctx, pgPool, chConn); err != nil {
+		slog.Error("Database migration failed", "err", err)
+		os.Exit(1)
+	}
 
 	postgresRepo := postgres.NewBalanceRepository(pgPool)
 	clickhouseRepo := ch_infra.NewSalesRepository(chConn)
@@ -192,6 +198,50 @@ func sleepContext(ctx context.Context, delay time.Duration) bool {
 	case <- ctx.Done():
 		return false
 	case <- time.After(delay):
-		return false
+		return true
 	}
+}
+
+func runMigrations(ctx context.Context, pgPool *pgxpool.Pool, chConn clickhouse.Conn) error {
+pgSQL, err := os.ReadFile("migrations/postgres.sql")
+	if err != nil {
+		return fmt.Errorf("failed to read postgres.sql: %w", err)
+	}
+
+	conn, err := pgPool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire pg conn: %w", err)
+	}
+	defer conn.Release()
+
+	// Ставим замок: если второй сервис запустился в ту же миллисекунду, он встанет в очередь и подождёт
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(777888999)"); err != nil {
+		return fmt.Errorf("failed to acquire pg lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock(777888999)")
+	}()
+
+	if _, err := conn.Exec(ctx, string(pgSQL)); err != nil {
+		return fmt.Errorf("postgres migration failed: %w", err)
+	}
+	slog.Info("PostgreSQL migrations applied")
+
+	chSQL, err := os.ReadFile("migrations/clickhouse.sql")
+	if err != nil {
+		return fmt.Errorf("failed to read clickhouse.sql: %w", err)
+	}
+
+	for _, q := range strings.Split(string(chSQL), ";") {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		if err := chConn.Exec(ctx, q); err != nil {
+			return fmt.Errorf("clickhouse migration failed: %w", err)
+		}
+	}
+	slog.Info("ClickHouse migrations applied")
+
+	return nil
 }
